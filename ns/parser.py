@@ -99,6 +99,7 @@ compoundTokens = [
     '<<=',
     '&&=',
     '||=',
+    '::<',
     '==',
     '>=',
     '<=',
@@ -741,9 +742,16 @@ class NodeExpression ( Node ):
             n = cls(self.tokens,self.tokens.tokens.index(a),self,v,token.t)
             token.tag(n)
             self.buffer.append(n)
+        elif token.t == '::<' and not self.type:
+            if len(self.buffer) == 0 or type(self.buffer[-1]) == Token:
+                return ParseError.fromToken('Unexpected token', token)
+            ctx.node = NodeTypeGeneric(self.tokens, ctx.ptr, self, self.buffer.pop())
+            token.tag(ctx.node)
+            self.buffer.append(ctx.node)
+            ctx.open(token,'>')
         # Dot and colon accessor operators
         elif token.t in ('.',':','::'):
-            if len(self.buffer) > 0 and type(self.buffer[-1]) == Token :
+            if len(self.buffer) > 0 and type(self.buffer[-1]) == Token:
                 return ParseError.fromToken('Unexpected token', token)
             else:
                 self.buffer.append(token)
@@ -796,7 +804,7 @@ class NodeExpression ( Node ):
             ctx.node = NodeIf(self.tokens,ctx.ptr,self,(*((self.closeToken,) if type(self.closeToken) == str else self.closeToken),),handleParent=True,inBlock=False)
             token.tag(ctx.node)
             self.buffer.append(ctx.node)
-        elif token.t == '<>':
+        elif token.t == '<>' and not self.type:
             if len(self.buffer) and type(self.buffer[-1]) != Token:
                 value = self.buffer.pop()
                 ctx.node = NodeExpression(self.tokens,ctx.ptr,self,self.closeToken,handleParent=True,allowEmpty=False,isType=True)
@@ -804,7 +812,7 @@ class NodeExpression ( Node ):
                 self.buffer.append(NodeCast(self.tokens,ctx.ptr,self,value,ctx.node))
             else:
                 return ParseError.fromToken('Expected expression before type cast', token)
-        elif token.t == '<' and self.type:
+        elif token.t in ('<', '::<') and self.type:
             if len(self.buffer):
                 value = self.buffer.pop()
                 ctx.node = NodeTypeGeneric(self.tokens,ctx.ptr,self,value)
