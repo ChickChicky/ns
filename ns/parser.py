@@ -446,7 +446,14 @@ class NodeName( Node ):
         super().__init__(tokens,i,parent)
         self.name = name
 
-class NodeNumber( Node ):
+class NodeConstant:
+    """
+    A generic constant / literal node
+    """
+    
+    value: Any
+
+class NodeNumber( Node, NodeConstant ):
     """
     Number literal
     """
@@ -459,7 +466,7 @@ class NodeNumber( Node ):
         f = float(value)
         self.value = (i if i == f else f) if type(value) == str else value
         
-class NodeString( Node ):
+class NodeString( Node, NodeConstant ):
     """
     String literal
     """
