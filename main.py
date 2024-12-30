@@ -22,7 +22,13 @@ tree   = ns.parse( tokens )
 #     else:
 #         print(indent+repr(tree))
 
+cache = set()
+
 def explore(tree) -> str:
+    if isinstance(tree,ns.Node):
+        if id(tree) in cache:
+            return '\x1b[91;1m<%s>\x1b[39;22m'%(type(tree).__name__,)
+        cache.add(id(tree))
     if isinstance(tree,ns.NodeExpression):
         return '\x1b[105;1m'+('T'if tree.type else 'E')+'\x1b[49;22m'+explore(tree.expression)
     elif isinstance(tree,(ns.Node,ns.FunctionParameter)):
