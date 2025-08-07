@@ -778,7 +778,7 @@ class NSEExecutors:
     
     @_executor(ns.NodeName)
     def Name( node: ns.NodeName, frame: NSEFrame, ctx: 'NSEContext' ) -> NSValue:
-        found, value = frame.vars.get(node.name)
+        found, value = frame.vars.get(node.name.t)
         if not found:
             raise NSEException.fromNode('No such variable exists in this scope',node)
         return value

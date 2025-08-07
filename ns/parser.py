@@ -1,4 +1,4 @@
-from typing import Any, Union, Literal
+from typing import Any, Union, Literal, Iterable
 
 class Source:
     """
@@ -40,6 +40,26 @@ class Token:
     Represents a single token
     """
     
+    # TODO: Move each token type into their own separate class
+    
+    class Size:
+            
+        size:   int
+        signed: bool
+        
+        def __init__( self, size: int, signed: bool ):
+            self.size = size
+            self.signed = signed
+    
+    class Int:
+        
+        value: int
+        size: Union['Token.Size', None]
+        
+        def __init__( self, value: int, size: Union['Token.Size', None] = None ):
+            self.value = value
+            self.size = size
+    
     t : str
     c : int
     l : int
@@ -55,17 +75,44 @@ class Token:
         self.s = s
         self.tags = []
         
-    def tag( self, node: 'Node', tag: str = None ):
+    def tag( self, node: 'Node', tag: Union[str, None] = None ):
         self.tags.append((node,tag))
     
     def isidentifier( self ) -> bool:
         return len(self.t) > 0 and self.t[0].lower() in 'abcdefghijklmnopqrstuvwxyz_$'
     
     def isnumeric( self ) -> bool:
-        return self.t.isnumeric()
+        return self.as_numeric() != None
     
     def isstring( self ) -> bool:
         return self.t.startswith('"') and self.t.endswith('"')
+    
+    def as_numeric( self ) -> Union[Int, None]:
+        ns = '0123456789'
+        zs = 'ui'
+        st = 0
+        n = 0
+        z = 0
+        s = False
+        for c in self.t:
+            if st == 0:
+                if c in ns:
+                    n *= 10
+                    n += ns.index(c)
+                elif c in zs:
+                    st = 1
+                    s = bool(zs.index(c))
+                else:
+                    return None
+            elif st == 1:
+                if c in ns:
+                    z *= 10
+                    z += ns.index(c)
+                else:
+                    return None
+            else:
+                return None
+        return Token.Int(n, Token.Size(z, s) if st == 1 else None)
     
     def __str__( self ) -> str:
         return 'Token<\x1b[33m%s\x1b[39m \x1b[35m%d\x1b[39m:\x1b[35m%d\x1b[39m>'%(self.t,self.l+1,self.c+1)
@@ -129,11 +176,12 @@ compoundTokens = [
     '*/',
 ]
 
-operators: list[dict[str,Union[Literal['prefix'],Literal['binary'],Literal['postfix']]]] = [
+operators: list[dict[str,Literal['prefix','binary','postfix']]] = [
     {
         '++' : 'postfix',
         '--' : 'postfix',
         '*'  : 'postfix',
+        '?'  : 'postfix',
     },
     {
         '++' : 'prefix',
@@ -373,21 +421,24 @@ class ParseError(BaseException):
     source  : Source
     trace   : list[Any]
     
-    def __init__( self, message:str, l:int, c:int, s:int, source:str ):
+    type    : str
+    
+    def __init__( self, message:str, l:int, c:int, s:int, source:Source ):
         self.message = message
         self.l = l
         self.c = c
         self.s = s
         self.source = source
         self.trace = []
+        self.type = '\x1b[91;1mSyntax error\x1b[22;39m'
         
     def __str__( self ) -> str:
         rline = self.source.lines()[self.l]
         line = rline.lstrip()     # removes all indent
         dl = len(rline)-len(line) # computes the shift caused by the indent
-        msg = '\x1b[31;1mSyntax error\x1b[22;39m (\x1b[36m%s:%d:%d\x1b[39m):\n' % ( self.source.name, self.l+1, self.c+1 )
+        msg = self.type + ' (\x1b[36m%s:%d:%d\x1b[39m):\n' % ( self.source.name, self.l+1, self.c+1 )
         msg += '  %s\n\n'  % ( self.message.replace('\n','\n  '), )
-        msg += '  %s\n' %( line[:self.c-dl]+'\x1b[33m'+line[self.c-dl:self.c-dl+self.s]+'\x1b[39m'+line[self.c-dl+self.s:], )
+        msg += '  %s\n' %( line[:self.c-dl]+'\x1b[93m'+line[self.c-dl:self.c-dl+self.s]+'\x1b[39m'+line[self.c-dl+self.s:], )
         msg += '  %s' % ( ' '*(self.c-dl)+'^'+'~'*(self.s-1), )
         if len(self.trace):
             msg += '\n'
@@ -398,8 +449,18 @@ class ParseError(BaseException):
                     msg += '\n\x1b[90min <%s>' % ( type(t).__name__ )
         return msg
     
+    def as_warning( self ) -> 'ParseError':
+        err = ParseError(self.message, self.l, self.c, self.s, self.source)
+        err.type = '\x1b[93;1mWarning\x1b[22;39m'
+        return err
+    
     @staticmethod
     def fromToken( msg:str, tk:Token ) -> 'ParseError':
+        return ParseError(msg, tk.l, tk.c, len(tk.t), tk.s)
+    
+    @staticmethod
+    def fromNode( msg:str, node:'Node' ) -> 'ParseError':
+        tk = node.tokens.tokens[node.i]
         return ParseError(msg, tk.l, tk.c, len(tk.t), tk.s)
         
 class Node:
@@ -440,9 +501,9 @@ class NodeName( Node ):
     Reference to a variable
     """
     
-    name : str
+    name : Token
     
-    def __init__( self, tokens:Tokens, i:int, parent:Node, name:str ):
+    def __init__( self, tokens:Tokens, i:int, parent:Node, name:Token ):
         super().__init__(tokens,i,parent)
         self.name = name
 
@@ -459,12 +520,14 @@ class NodeNumber( Node, NodeConstant ):
     """
     
     value : Union[int,float]
+    size  : Union[Token.Size, None]
     
-    def __init__( self, tokens:Tokens, i:int, parent:Node, value:Union[int,float,str] ):
+    def __init__( self, tokens:Tokens, i:int, parent:Node, value:Union[int, float, str], size:Union[Token.Size, None] ):
         super().__init__(tokens,i,parent)
         i = int(value)
         f = float(value)
-        self.value = (i if i == f else f) if type(value) == str else value
+        self.value = i if i == f else f
+        self.size = size
         
 class NodeString( Node, NodeConstant ):
     """
@@ -651,7 +714,7 @@ class NodeExpression ( Node ):
     type       : bool
     
     
-    def __init__( self, tokens:Tokens, i:int, parent:Node, closeToken:tuple[str], handleParent:bool=False, allowEmpty:bool=False, finishEnclose:Union[str,None]=None, isType:bool=False ):
+    def __init__( self, tokens:Tokens, i:int, parent:Node, closeToken:tuple[str,...], handleParent:bool=False, allowEmpty:bool=False, finishEnclose:Union[str,None]=None, isType:bool=False ):
         """
         :param str closeToken: A string or list of string that should be used to close the expression
         :param bool handleParent: Whether the parsing should resume after (False) or at (True) the enclosing token
@@ -811,7 +874,7 @@ class NodeExpression ( Node ):
             ctx.node = NodeIf(self.tokens,ctx.ptr,self,(*((self.closeToken,) if type(self.closeToken) == str else self.closeToken),),handleParent=True,inBlock=False)
             token.tag(ctx.node)
             self.buffer.append(ctx.node)
-        elif token.t == '<>' and not self.type:
+        elif token.t == '<>':
             if len(self.buffer) and type(self.buffer[-1]) != Token:
                 value = self.buffer.pop()
                 ctx.node = NodeExpression(self.tokens,ctx.ptr,self,self.closeToken,handleParent=True,allowEmpty=False,isType=True)
@@ -848,11 +911,14 @@ class NodeExpression ( Node ):
                 token.tag(ctx.node)
                 self.buffer.append(ctx.node)
             else:
-                n = NodeName(self.tokens,ctx.ptr,self,token.t)
+                n = NodeName(self.tokens,ctx.ptr,self,token)
                 token.tag(n,'name')
                 self.buffer.append(n)
         elif token.isnumeric():
-            n = NodeNumber(self.tokens,ctx.ptr,self,token.t)
+            val = token.as_numeric()
+            if not val:
+                return ParseError.fromToken('Malformed number', token)
+            n = NodeNumber(self.tokens,ctx.ptr,self,val.value,val.size)
             token.tag(n,'number')
             self.buffer.append(n)
         elif token.isstring():
@@ -1158,14 +1224,103 @@ class NodeContinue( Node ):
         else:
             return ParseError.fromToken('Expected an expression or `;`', token)
 
+type TypeConstraint = Union[NodeName, NodeTypeGeneric, None]
+
+class GenericVar:
+    
+    name        : Token
+    constraints : tuple[TypeConstraint, ...]
+    
+    def __init__( self, name:Token, constraints: Union[Iterable[TypeConstraint], None] = None ):
+        self.name = name
+        self.constraints = tuple(constraints or ())
+
+def parseGenericDeclConstraints(node: Node) -> Union[tuple[TypeConstraint, ...], ParseError]:
+    if isinstance(node, NodeExpression):
+        if node.expression == None:
+            return (None,)
+        return parseGenericDeclConstraints(node.expression)
+    if isinstance(node, NodeOperatorBinary):
+        if node.op.t == '+':
+            left = parseGenericDeclConstraints(node.left)
+            if isinstance(left, ParseError):
+                return left
+            right = parseGenericDeclConstraints(node.right)
+            if isinstance(right, ParseError):
+                return right
+            return (*left, *right)
+        else:
+            return ParseError.fromToken('Unsupported operation for type constraint', node.op)
+    elif isinstance(node, (NodeName, NodeTypeGeneric)):
+        return (node,)
+    else:
+        return ParseError.fromNode('Unsupported expression for type constraint', node)
+
+def parseGenericDecl(node: Node) -> Union[GenericVar, ParseError]:
+    if isinstance(node, NodeExpression):
+        if node.expression == None:
+            return ParseError.fromNode('Unexpected empty expression for type constraint', node)
+        return parseGenericDecl(node.expression)
+    if isinstance(node, NodeName):
+        return GenericVar(node.name)
+    elif isinstance(node, NodeCast):
+        name = node.value
+        if not isinstance(name, NodeName):
+            return ParseError.fromNode('Type constraint has to be applied to a variable', node)
+        constraints = parseGenericDeclConstraints(node.type)
+        if isinstance(constraints, ParseError):
+            return constraints
+        return GenericVar(name.name, constraints)
+    else:
+        return ParseError.fromNode('Unsupported operation for type constraint', node)
+
+class NodeGenericDecl( Node ):
+    """
+    `<...>` (generic) declaration
+    """
+    
+    vars: list[GenericVar]
+    
+    def __init__( self, tokens:Tokens, i:int, parent:Node ):
+        super().__init__(tokens,i,parent)
+        self.buffer: list[NodeExpression] = []
+        self.vars = []
+        self.idx = None
+        
+    def feed( self, token:Token, ctx:ParseContext ) -> Union[ParseError,None]:
+        if type(token.t) == TokenEOF:
+            return ParseError.fromToken('Unexpected EOF', token)
+        if token.t == '>':
+            token.tag(self)
+            if self.idx:
+                self.buffer.append(self.idx)
+            for elem in self.buffer:
+                if not elem.expression:
+                    return ParseError.fromNode('Generic parameter should not be empty', elem)
+                var = parseGenericDecl(elem)
+                if isinstance(var, ParseError):
+                    return var
+                self.vars.append(var)
+            ctx.close(token)
+            ctx.node = self.parent
+        elif token.t == ',':
+            token.tag(self)
+            self.buffer.append(self.idx or NodeExpression(self.tokens,self.i,self,(',','>'),handleParent=True,allowEmpty=True,isType=True))
+            self.idx = None
+        else:
+            ctx.node = NodeExpression(self.tokens,self.i,self,(',','>'),handleParent=True,allowEmpty=True,isType=True)
+            self.idx = ctx.node
+            ctx.ptr -= 1
+
 class NodeFunction( DecoratableNode ):
     name         : Union[str,None]
     body         : Union['NodeBlock',None]
     modifiers    : set[str]
     pararameters : list[FunctionParameter]
     type         : Union[NodeExpression,None]
+    generic      : Union[NodeGenericDecl,None]
     
-    def __init__( self, tokens:Tokens, i:int, parent:Node, closeToken:tuple[str]=None ):
+    def __init__( self, tokens:Tokens, i:int, parent:Node, closeToken:Union[tuple[str,...],None]=None ):
         super().__init__(tokens,i,parent)
         self.closeToken = closeToken
         self.n = 0
@@ -1175,6 +1330,7 @@ class NodeFunction( DecoratableNode ):
         self.type = None
         self.modifiers = set()
         self.pararameters = []
+        self.generic = None
         
     def feed( self, token:Token, ctx:ParseContext ) -> Union[ParseError,None]:
         if self.n == 0: # Function name + modifiers
@@ -1186,8 +1342,12 @@ class NodeFunction( DecoratableNode ):
                 ctx.ptr -= 1
             else:
                 return ParseError.fromToken('Expected an identifier', token)
-        elif self.n == 1: # `(` before parameters
-            if token.t != '(':
+        elif self.n == 1: # `(` before parameters or `<` for generic
+            if token.t == '<' and self.generic == None:
+                self.generic = ctx.node = NodeGenericDecl(self.tokens, ctx.ptr, self)
+                ctx.open(token, '>')
+                self.n -= 1
+            elif token.t != '(':
                 return ParseError.fromToken('Expected `(`', token)
         elif self.n == 2: # Parameters
             if token.t == ')':
